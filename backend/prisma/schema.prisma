@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
 }
 
 datasource db {
@@ -21,7 +22,6 @@ model User {
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
-  // TAMBAHAN BARU: Relasi ke properti
   properties          Property[] 
 
   @@index([email])
@@ -40,7 +40,6 @@ model Property {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  // TAMBAHAN BARU: Kolom pemilik akun (User)
   userId      Int?
   user        User?     @relation(fields: [userId], references: [id])
 
