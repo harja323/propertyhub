@@ -127,6 +127,13 @@ function renderList() {
     const ci = formatDate(b.checkIn);
     const co = formatDate(b.checkOut);
 
+    // --- LOGIKA NEW BOOKING (24 JAM) ---
+    const currentTime = new Date();
+    const createdAt = new Date(b.createdAt);
+    const diffHours = (currentTime - createdAt) / (1000 * 60 * 60); 
+    const isNewBooking = diffHours <= 24;
+    // -----------------------------------
+
     // Desain Card persis kayak All Booking (Border Biru + Status)
     return '<div class="bg-[#1E293B] border-2 border-blue-500 rounded-xl shadow-lg p-4 flex flex-col justify-between min-h-[180px]">' +
       
@@ -147,28 +154,36 @@ function renderList() {
 
       '<div class="border-t-2 border-slate-500 mt-3 pt-2">' +
         '<div class="text-blue-400 text-[10px] font-semibold mb-0.5">Status</div>' +
-        '<div class="text-blue-500 font-bold text-xs uppercase">UPCOMING</div>' + 
+        '<div class="font-bold text-xs uppercase" style="color: ' + (isNewBooking ? '#34d399' : '#3b82f6') + ' !important;">' + 
+          (isNewBooking ? 'NEW BOOKING' : 'UPCOMING') + 
+      '</div>' +  
       '</div>' +
 
     '</div>';
   }).join('');
 }
 
-// Inisialisasi Flatpickr (Sama kayak All Booking, tapi Single Date)
+// Inisialisasi Flatpickr
 function initDatePicker() {
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1); // Default besok
   const tomorrowStr = getLocalDateStr(tomorrow);
+  const inputTgl = document.getElementById('datePicker');
 
-  if (typeof flatpickr !== 'undefined') {
+  if (typeof flatpickr !== 'undefined' && inputTgl) {
     datePicker = flatpickr("#datePicker", {
-      mode: "single",          // Hanya bisa pilih 1 tanggal
+      mode: "single",
+      disableMobile: true, // Mematikan mode layar penuh di HP
       dateFormat: "Y-m-d",
       altInput: true,
       altFormat: "d/m/Y",
       locale: "id",
-      minDate: tomorrowStr,    // KUNCI: Gak bisa klik tanggal hari ini/masa lalu
-      defaultDate: tomorrowStr,// Otomatis ke-set tanggal besok
+      minDate: tomorrowStr,
+      defaultDate: tomorrowStr,
+      
+      position: "below", // Selalu muncul di bawah input
+      static: false,     // Biarkan melayang (floating)
+
       onChange: function() {
         renderList();
       }
