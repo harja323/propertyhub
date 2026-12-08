@@ -194,4 +194,4 @@ async function init() {
   initDatePicker();
   await loadBookings();
 }
-init();
+init();// Tes pancing dari terminal
