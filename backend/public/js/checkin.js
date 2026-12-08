@@ -19,6 +19,7 @@ const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2
 
 document.getElementById('monthTitle').textContent = 'Jadwal Tahun ' + year;
 
+// FUNGSI BARU: Mengubah tanggal UTC dari database menjadi format YYYY-MM-DD waktu lokal (WIB)
 function getLocalDateStr(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr);
@@ -28,6 +29,7 @@ function getLocalDateStr(dateStr) {
   return `${y}-${m}-${day}`;
 }
 
+// 1. LOAD FILTER DATA
 async function loadFilters() {
   try {
     const props = await apiFetch('/api/properties');
@@ -110,9 +112,11 @@ function renderList() {
   const summaryBadge = document.getElementById('summaryBadge');
 
   const list = allBookings.filter(function (b) {
+    // GUNAKAN getLocalDateStr AGAR TANGGAL TIDAK GESER
     const bStart = getLocalDateStr(b.checkIn);
     const bEnd = getLocalDateStr(b.checkOut);
     
+    // LOGIKA OVERLAP: Tanggal booking masuk ke dalam rentang filter
     const inDateRange = (bStart <= endFilter) && (bEnd >= startFilter);
     
     const matchProp = !filterProp || (b.unit && String(b.unit.propertyId) === filterProp);
@@ -136,17 +140,12 @@ function renderList() {
     const ci = formatDate(b.checkIn);
     const co = formatDate(b.checkOut);
     
-    // --- LOGIKA NEW BOOKING (24 JAM) ---
-    const currentTime = new Date();
-    const createdAt = new Date(b.createdAt);
-    const diffHours = (currentTime - createdAt) / (1000 * 60 * 60); 
-    const isNewBooking = diffHours <= 24 && b.status === 'booked';
-
+    // GUNAKAN getLocalDateStr UNTUK STATUS
+    const ciStr = getLocalDateStr(b.checkIn);
     let statusText = 'BOOKED';
     if (b.status === 'checked_in') statusText = 'CHECK-IN';
     else if (b.status === 'checked_out') statusText = 'CHECK-OUT';
-    else if (isNewBooking) statusText = 'NEW BOOKING';
-    // -----------------------------------
+    else if (ciStr > todayStr) statusText = 'NEW';
 
     return '<div class="bg-[#1E293B] border-2 border-blue-500 rounded-xl shadow-lg p-4 flex flex-col justify-between min-h-[180px]">' +
       
@@ -167,13 +166,14 @@ function renderList() {
 
       '<div class="border-t-2 border-slate-500 mt-3 pt-2">' +
         '<div class="text-blue-400 text-[10px] font-semibold">Status</div>' +
-        '<div class="font-bold text-xs uppercase" style="color: ' + (isNewBooking ? '#34d399' : '#3b82f6') + ' !important;">' + statusText + '</div>' +
+        '<div class="text-blue-500 font-bold text-xs uppercase">' + statusText + '</div>' +
       '</div>' +
 
     '</div>';
   }).join('');
 }
 
+// Fungsi Inisialisasi Flatpickr
 function initDatePicker() {
   if (typeof flatpickr !== 'undefined') {
     datePicker = flatpickr("#dateRangePicker", {
@@ -189,9 +189,10 @@ function initDatePicker() {
   }
 }
 
+// Jalankan
 async function init() {
   await loadFilters();
   initDatePicker();
   await loadBookings();
 }
-init();// Tes pancing dari terminal
+init();
