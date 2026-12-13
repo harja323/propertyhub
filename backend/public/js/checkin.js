@@ -19,7 +19,72 @@ const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2
 
 document.getElementById('monthTitle').textContent = 'Jadwal Tahun ' + year;
 
-// FUNGSI BARU: Mengubah tanggal UTC dari database menjadi format YYYY-MM-DD waktu lokal (WIB)
+// --- VARIABEL PAGINATION ---
+let currentPage = 1;
+let itemsPerPage = 12; 
+
+function updateItemsPerPage() {
+  if (window.innerWidth <= 768) {
+    itemsPerPage = 5; 
+  } else {
+    itemsPerPage = 12; 
+  }
+}
+updateItemsPerPage();
+
+window.addEventListener('resize', function() {
+  const oldItemsPerPage = itemsPerPage;
+  updateItemsPerPage();
+  if (oldItemsPerPage !== itemsPerPage) {
+    currentPage = 1; 
+    renderList();
+  }
+});
+
+// =========================================
+// INJEKSI CSS SAKTI (DIPAKU MATI DI POJOK KANAN BAWAH)
+// =========================================
+if (!document.getElementById('pagination-css-fix')) {
+  const style = document.createElement('style');
+  style.id = 'pagination-css-fix';
+  style.innerHTML = `
+    main {
+      position: relative !important;
+      min-height: calc(100vh - 73px) !important;
+      min-height: calc(100dvh - 73px) !important; 
+      padding-bottom: 90px !important; 
+    }
+    
+    #paginationContainer {
+      position: absolute !important;
+      bottom: 20px !important; 
+      right: 40px !important;  
+      display: flex !important;
+      gap: 6px !important; 
+      margin: 0 !important;
+      padding: 0 !important;
+      z-index: 9999 !important; 
+    }
+
+    #paginationContainer button {
+      pointer-events: auto !important;
+      cursor: pointer !important;
+    }
+
+    @media (max-width: 768px) {
+      main {
+        padding-bottom: 70px !important; 
+      }
+      #paginationContainer {
+        right: 20px !important; 
+        bottom: 15px !important;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+// =========================================
+
 function getLocalDateStr(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr);
@@ -29,11 +94,14 @@ function getLocalDateStr(dateStr) {
   return `${y}-${m}-${day}`;
 }
 
-// 1. LOAD FILTER DATA
 async function loadFilters() {
   try {
     const props = await apiFetch('/api/properties');
     allProperties = props.data || [];
+    
+    // SATPAM DATA LEAK: Simpan ID properti yang boleh diakses
+    const allowedPropIds = allProperties.map(p => String(p.id));
+
     const propSelect = document.getElementById('filterProperty');
     allProperties.forEach(function (p) {
       const opt = document.createElement('option');
@@ -43,7 +111,12 @@ async function loadFilters() {
     });
 
     const units = await apiFetch('/api/units');
-    allUnits = units.data || [];
+    
+    // SATPAM DATA LEAK: Filter unit berdasarkan properti yang boleh diakses
+    allUnits = (units.data || []).filter(function(u) {
+      return allowedPropIds.includes(String(u.propertyId));
+    });
+
   } catch (err) {
     console.error('Gagal load filter:', err);
   }
@@ -62,10 +135,12 @@ window.updateUnitFilter = function() {
     unitSelect.appendChild(opt);
   });
 
+  currentPage = 1;
   filterBookings();
 };
 
 window.filterBookings = function() {
+  currentPage = 1;
   renderList();
 };
 
@@ -112,11 +187,9 @@ function renderList() {
   const summaryBadge = document.getElementById('summaryBadge');
 
   const list = allBookings.filter(function (b) {
-    // GUNAKAN getLocalDateStr AGAR TANGGAL TIDAK GESER
     const bStart = getLocalDateStr(b.checkIn);
     const bEnd = getLocalDateStr(b.checkOut);
     
-    // LOGIKA OVERLAP: Tanggal booking masuk ke dalam rentang filter
     const inDateRange = (bStart <= endFilter) && (bEnd >= startFilter);
     
     const matchProp = !filterProp || (b.unit && String(b.unit.propertyId) === filterProp);
@@ -130,17 +203,26 @@ function renderList() {
 
   if (list.length === 0) {
     container.innerHTML = '<div class="col-span-full bg-[#1E293B] rounded-lg p-10 text-center text-slate-500 font-semibold border border-[#334155]">Tidak ada booking yang sesuai filter.</div>';
+    renderPagination(1);
     return;
   }
 
-  container.innerHTML = list.map(function (b) {
+  // === LOGIKA PAGINATION ===
+  const totalPages = Math.ceil(list.length / itemsPerPage);
+  if (currentPage > totalPages) currentPage = totalPages;
+  if (currentPage < 1) currentPage = 1;
+
+  const startIndex = (currentPage - 1) * itemsPerPage;
+  const endIndex = startIndex + itemsPerPage;
+  const paginatedList = list.slice(startIndex, endIndex);
+
+  container.innerHTML = paginatedList.map(function (b) {
     const color = OTA_COLORS[b.source] || OTA_COLORS.manual;
     const unitName = (b.unit && b.unit.name) || '-';
     const nights = hitungMalam(b.checkIn, b.checkOut);
     const ci = formatDate(b.checkIn);
     const co = formatDate(b.checkOut);
     
-    // GUNAKAN getLocalDateStr UNTUK STATUS
     const ciStr = getLocalDateStr(b.checkIn);
     let statusText = 'BOOKED';
     if (b.status === 'checked_in') statusText = 'CHECK-IN';
@@ -171,11 +253,61 @@ function renderList() {
 
     '</div>';
   }).join('');
+
+  renderPagination(totalPages || 1);
 }
 
-// Fungsi Inisialisasi Flatpickr
+// === FUNGSI PAGINATION ===
+function renderPagination(totalPages) {
+  const listContainer = document.getElementById('bookingList');
+  let paginationContainer = document.getElementById('paginationContainer');
+
+  if (!paginationContainer) {
+    paginationContainer = document.createElement('div');
+    paginationContainer.id = 'paginationContainer';
+    listContainer.parentNode.insertBefore(paginationContainer, listContainer.nextSibling);
+  }
+
+  const pages = Math.max(1, totalPages); 
+  let html = '';
+
+  const prevDisabled = currentPage === 1;
+  html += `<button type="button" onclick="changePage(${currentPage - 1})" ${prevDisabled ? 'disabled' : ''} class="px-3 py-1.5 bg-[#1E293B] border border-[#334155] text-slate-300 font-semibold text-xs rounded-lg hover:bg-[#334155] transition disabled:opacity-50 disabled:cursor-not-allowed">Prev</button>`;
+
+  const maxVisible = 3;
+  let startPage = Math.max(1, currentPage - 1);
+  let endPage = Math.min(pages, startPage + maxVisible - 1);
+
+  if (endPage - startPage + 1 < maxVisible) {
+    startPage = Math.max(1, endPage - maxVisible + 1);
+  }
+
+  for (let i = startPage; i <= endPage; i++) {
+    const isActive = currentPage === i;
+    const btnClass = isActive 
+      ? 'bg-blue-600 text-white border-blue-600' 
+      : 'bg-[#1E293B] border border-[#334155] text-slate-300 hover:bg-[#334155]';
+      
+    html += `<button type="button" onclick="changePage(${i})" class="w-8 h-8 flex items-center justify-center rounded-lg font-semibold text-xs transition ${btnClass}">${i}</button>`;
+  }
+
+  const nextDisabled = currentPage === pages;
+  html += `<button type="button" onclick="changePage(${currentPage + 1})" ${nextDisabled ? 'disabled' : ''} class="px-3 py-1.5 bg-[#1E293B] border border-[#334155] text-slate-300 font-semibold text-xs rounded-lg hover:bg-[#334155] transition disabled:opacity-50 disabled:cursor-not-allowed">Next</button>`;
+
+  paginationContainer.innerHTML = html;
+}
+
+window.changePage = function(page) {
+  currentPage = page;
+  renderList();
+};
+
 function initDatePicker() {
   if (typeof flatpickr !== 'undefined') {
+    const currentYear = new Date().getFullYear();
+    const startOfYear = new Date(currentYear, 0, 1); 
+    const endOfYear = new Date(currentYear, 11, 31); 
+
     datePicker = flatpickr("#dateRangePicker", {
       mode: "range",
       dateFormat: "Y-m-d",
@@ -183,11 +315,23 @@ function initDatePicker() {
       altFormat: "d/m/Y",
       locale: "id",
       onChange: function() {
+        currentPage = 1; // Reset ke halaman 1 kalau tanggal diganti
         renderList();
       }
     });
+
+    datePicker.setDate([startOfYear, endOfYear], true); 
   }
 }
+
+window.resetDateFilter = function() {
+  if (datePicker) {
+    const currentYear = new Date().getFullYear();
+    const startOfYear = new Date(currentYear, 0, 1);
+    const endOfYear = new Date(currentYear, 11, 31);
+    datePicker.setDate([startOfYear, endOfYear], true); 
+  }
+};
 
 // Jalankan
 async function init() {
@@ -195,4 +339,4 @@ async function init() {
   initDatePicker();
   await loadBookings();
 }
-init();// Tes terminal berhasil
+init();

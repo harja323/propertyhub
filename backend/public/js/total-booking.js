@@ -1,4 +1,14 @@
-if (!requireAuth()) throw new Error('Not logged in');
+﻿if (!requireAuth()) throw new Error('Not logged in');
+
+// FUNGSI BARU: Mengubah tanggal UTC ke format lokal YYYY-MM-DD (WIB)
+function getLocalDateStr(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 const OTA_COLORS = {
   airbnb:  { bg: '#FF5A5F', label: 'Airbnb' },
@@ -12,8 +22,75 @@ let allBookings = [];
 let allProperties = [];
 let allUnits = [];
 
-// UBAH JUDUL JADI "SEMUA DATA BOOKING"
-document.getElementById('todayDate').textContent = 'Semua Data Booking';
+// --- VARIABEL PAGINATION (TAMBAHAN) ---
+let currentPage = 1;
+let itemsPerPage = 12; 
+
+function updateItemsPerPage() {
+  if (window.innerWidth <= 768) {
+    itemsPerPage = 5; 
+  } else {
+    itemsPerPage = 12; 
+  }
+}
+updateItemsPerPage();
+
+window.addEventListener('resize', function() {
+  const oldItemsPerPage = itemsPerPage;
+  updateItemsPerPage();
+  if (oldItemsPerPage !== itemsPerPage) {
+    currentPage = 1; 
+    renderList();
+  }
+});
+
+// --- INJEKSI CSS PAGINATION (TAMBAHAN) ---
+if (!document.getElementById('pagination-css-fix')) {
+  const style = document.createElement('style');
+  style.id = 'pagination-css-fix';
+  style.innerHTML = `
+    main {
+      position: relative !important;
+      min-height: calc(100vh - 73px) !important;
+      min-height: calc(100dvh - 73px) !important; 
+      padding-bottom: 90px !important; 
+    }
+    
+    #paginationContainer {
+      position: absolute !important;
+      bottom: 20px !important; 
+      right: 40px !important;  
+      display: flex !important;
+      gap: 6px !important; 
+      margin: 0 !important;
+      padding: 0 !important;
+      z-index: 9999 !important; 
+    }
+
+    #paginationContainer button {
+      pointer-events: auto !important;
+      cursor: pointer !important;
+    }
+
+    @media (max-width: 768px) {
+      main {
+        padding-bottom: 70px !important; 
+      }
+      #paginationContainer {
+        right: 20px !important; 
+        bottom: 15px !important;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+// ---------------------------------------
+
+const now = new Date();
+const currentMonth = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+const monthNames = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+
+document.getElementById('todayDate').textContent = 'Bulan ' + monthNames[now.getMonth()] + ' ' + now.getFullYear();
 
 async function loadFilters() {
   try {
@@ -30,12 +107,18 @@ async function loadFilters() {
     const units = await apiFetch('/api/units');
     allUnits = units.data || [];
 
+    // Reset halaman ke 1 saat filter properti diubah
     selectProp.addEventListener('change', function() {
+      currentPage = 1;
       updateUnitOptions();
       renderList();
     });
 
-    document.getElementById('filterUnit').addEventListener('change', renderList);
+    // Reset halaman ke 1 saat filter unit diubah
+    document.getElementById('filterUnit').addEventListener('change', function() {
+      currentPage = 1;
+      renderList();
+    });
 
   } catch (err) { console.error('loadFilters:', err); }
 }
@@ -81,9 +164,13 @@ function renderList() {
   const container = document.getElementById('totalList');
   const summaryBadge = document.getElementById('summaryBadge');
 
-  // FILTER BULAN SUDAH DIHAPUS. SEKARANG NAMPILIN SEMUA DATA.
+  // FILTER: HANYA BULAN INI & GUNAKAN WIB
   const list = allBookings.filter(function (b) {
     if (b.status === 'cancelled') return false;
+    
+    // Cek Bulan WIB
+    const bCheckIn = getLocalDateStr(b.checkIn);
+    if (bCheckIn.slice(0, 7) !== currentMonth) return false; 
     
     if (filterProp) {
       const unit = allUnits.find(u => u.id === b.unitId);
@@ -100,11 +187,23 @@ function renderList() {
   summaryBadge.innerHTML = '<span class="inline-block w-2 h-2 rounded-full bg-indigo-500 mr-2"></span>Total: ' + list.length + ' booking';
 
   if (list.length === 0) {
-    container.innerHTML = '<div class="col-span-full text-center py-10 text-slate-500 font-semibold">Tidak ada data booking.</div>';
+    container.innerHTML = '<div class="col-span-full text-center py-10 text-slate-500 font-semibold">Tidak ada booking untuk bulan ini.</div>';
+    renderPagination(1); // Reset pagination jika kosong
     return;
   }
 
-  container.innerHTML = list.map(function(b) {
+  // === LOGIKA PAGINATION (TAMBAHAN) ===
+  const totalPages = Math.ceil(list.length / itemsPerPage);
+  if (currentPage > totalPages) currentPage = totalPages;
+  if (currentPage < 1) currentPage = 1;
+
+  const startIndex = (currentPage - 1) * itemsPerPage;
+  const endIndex = startIndex + itemsPerPage;
+  const paginatedList = list.slice(startIndex, endIndex);
+  // ====================================
+
+  // Render Kartu (Menggunakan paginatedList)
+  container.innerHTML = paginatedList.map(function(b) {
     const color = OTA_COLORS[b.source] || OTA_COLORS.manual;
     const unitName = (b.unit && b.unit.name) || '-';
     const guest = b.guestName || 'Tamu ' + color.label;
@@ -115,7 +214,7 @@ function renderList() {
     let statusText = 'BOOKED';
     if (b.status === 'checked_in') statusText = 'STAY';
     else if (b.status === 'checked_out') statusText = 'CHECK OUT';
-    else if (b.checkIn.slice(0, 10) > new Date().toISOString().slice(0,10)) statusText = 'UPCOMING';
+    else if (getLocalDateStr(b.checkIn) > getLocalDateStr(now)) statusText = 'UPCOMING';
 
     return '<div class="bg-[#1E293B] border-2 border-blue-500 rounded-xl shadow-lg p-4 flex flex-col justify-between min-h-[180px]">' +
       
@@ -141,7 +240,56 @@ function renderList() {
 
     '</div>';
   }).join('');
+
+  // Panggil fungsi render tombol pagination
+  renderPagination(totalPages || 1);
 }
+
+// === FUNGSI PAGINATION (TAMBAHAN) ===
+function renderPagination(totalPages) {
+  const listContainer = document.getElementById('totalList');
+  let paginationContainer = document.getElementById('paginationContainer');
+
+  if (!paginationContainer) {
+    paginationContainer = document.createElement('div');
+    paginationContainer.id = 'paginationContainer';
+    listContainer.parentNode.insertBefore(paginationContainer, listContainer.nextSibling);
+  }
+
+  const pages = Math.max(1, totalPages); 
+  let html = '';
+
+  const prevDisabled = currentPage === 1;
+  html += `<button type="button" onclick="changePage(${currentPage - 1})" ${prevDisabled ? 'disabled' : ''} class="px-3 py-1.5 bg-[#1E293B] border border-[#334155] text-slate-300 font-semibold text-xs rounded-lg hover:bg-[#334155] transition disabled:opacity-50 disabled:cursor-not-allowed">Prev</button>`;
+
+  const maxVisible = 3;
+  let startPage = Math.max(1, currentPage - 1);
+  let endPage = Math.min(pages, startPage + maxVisible - 1);
+
+  if (endPage - startPage + 1 < maxVisible) {
+    startPage = Math.max(1, endPage - maxVisible + 1);
+  }
+
+  for (let i = startPage; i <= endPage; i++) {
+    const isActive = currentPage === i;
+    const btnClass = isActive 
+      ? 'bg-blue-600 text-white border-blue-600' 
+      : 'bg-[#1E293B] border border-[#334155] text-slate-300 hover:bg-[#334155]';
+      
+    html += `<button type="button" onclick="changePage(${i})" class="w-8 h-8 flex items-center justify-center rounded-lg font-semibold text-xs transition ${btnClass}">${i}</button>`;
+  }
+
+  const nextDisabled = currentPage === pages;
+  html += `<button type="button" onclick="changePage(${currentPage + 1})" ${nextDisabled ? 'disabled' : ''} class="px-3 py-1.5 bg-[#1E293B] border border-[#334155] text-slate-300 font-semibold text-xs rounded-lg hover:bg-[#334155] transition disabled:opacity-50 disabled:cursor-not-allowed">Next</button>`;
+
+  paginationContainer.innerHTML = html;
+}
+
+window.changePage = function(page) {
+  currentPage = page;
+  renderList();
+};
+// ====================================
 
 async function init() {
   await loadFilters();

@@ -1,6 +1,18 @@
-if (!requireAuth()) throw new Error('Not logged in');
+﻿if (!requireAuth()) throw new Error('Not logged in');
+
+// FUNGSI: Mengubah tanggal UTC ke format lokal YYYY-MM-DD (WIB)
+function getLocalDateStr(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 const now = new Date();
-const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+const todayStr = getLocalDateStr(now); // Pakai WIB
+
 document.getElementById('todayDate').textContent = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 const dateBadge = document.getElementById('todayDateBadge');
 if (dateBadge) dateBadge.textContent = now.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
@@ -40,14 +52,67 @@ async function loadDashboard() {
     
     renderTodayAgenda(globalBookings);
 
+    // --- LOGIKA HITUNG KAMAR TERSEDIA HARI INI ---
+    try {
+      const unitsRes = await apiFetch('/api/units');
+      const allUnits = unitsRes.data || [];
+      
+      let allBlocks = [];
+      try {
+        const blocksRes = await apiFetch('/api/bookings/block');
+        allBlocks = blocksRes.data || [];
+      } catch (e) { }
+
+      const occupiedUnits = new Set();
+      
+      globalBookings.forEach(b => {
+        if (b.status === 'cancelled') return;
+        const ci = getLocalDateStr(b.checkIn);
+        const co = getLocalDateStr(b.checkOut);
+        if (todayStr >= ci && todayStr < co) {
+          occupiedUnits.add(b.unitId);
+        }
+      });
+
+      allBlocks.forEach(bl => {
+        const start = getLocalDateStr(bl.startDate);
+        const end = getLocalDateStr(bl.endDate);
+        if (todayStr >= start && todayStr < end) {
+          occupiedUnits.add(bl.unitId);
+        }
+      });
+
+      const availableCount = allUnits.length - occupiedUnits.size;
+      document.getElementById('statAvailability').textContent = availableCount >= 0 ? availableCount : 0;
+      
+    } catch (e) {
+      console.error("Gagal hitung availability:", e);
+      document.getElementById('statAvailability').textContent = '-';
+    }
+    // --- SELESAI LOGIKA KAMAR TERSEDIA ---
+
+    // --- LOGIKA HITUNG UPCOMING GUEST (DISAMAKAN DENGAN HALAMAN UPCOMING) ---
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrowStr = getLocalDateStr(tomorrow);
+
+    const upcomingCount = globalBookings.filter(function(b) {
+      const bStart = getLocalDateStr(b.checkIn);
+      return bStart >= tomorrowStr && b.status !== 'cancelled';
+    }).length;
+    
+    document.getElementById('statUpcoming').textContent = upcomingCount;
+    // -------------------------------------------------------------------------
+
+    // LOGIKA UNTUK DAFTAR "KEDATANGAN BULAN DEPAN" DI BAWAH (TETAP SAMA)
     const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const nextMonthEnd = new Date(now.getFullYear(), now.getMonth() + 2, 0);
-    const nextMonthStartStr = nextMonthStart.getFullYear() + '-' + String(nextMonthStart.getMonth() + 1).padStart(2, '0') + '-01';
-    const nextMonthEndStr = nextMonthEnd.getFullYear() + '-' + String(nextMonthEnd.getMonth() + 1).padStart(2, '0') + '-' + String(nextMonthEnd.getDate()).padStart(2, '0');
+    const nextMonthStartStr = getLocalDateStr(nextMonthStart);
+    const nextMonthEndStr = getLocalDateStr(nextMonthEnd);
 
     const nextMonthBookings = globalBookings.filter(function(b) {
-      const ci = b.checkIn.slice(0, 10);
-      const co = b.checkOut.slice(0, 10);
+      const ci = getLocalDateStr(b.checkIn);
+      const co = getLocalDateStr(b.checkOut);
       const isCheckinNextMonth = ci >= nextMonthStartStr && ci <= nextMonthEndStr;
       const isCheckoutNextMonth = co >= nextMonthStartStr && co <= nextMonthEndStr;
       const isStaying = ci <= nextMonthStartStr && co >= nextMonthEndStr;
@@ -76,17 +141,15 @@ function renderDonut(bySource) {
     }
   });
   
-  // Trik biar lingkaran tetep muncul kalau kosong
   if (data.length === 0) { 
     labels.push('Belum ada'); 
     data.push(1); 
-    colors.push('#374151'); // Warna abu-abu gelap
+    colors.push('#374151'); 
   }
   
   const ctx = document.getElementById('otaChart').getContext('2d');
   if (chartOta) chartOta.destroy();
   
-  // Plugin untuk menaruh angka di tengah Donut
   const centerText = {
     id: 'centerText',
     beforeDraw: function(chart) {
@@ -97,7 +160,6 @@ function renderDonut(bySource) {
       ctx.textBaseline = "middle";
       ctx.fillStyle = "#F8FAFC"; 
       
-      // PAKAI realTotal, biar pas kosong yang muncul angka 0
       const text = realTotal.toString(); 
       const textX = Math.round((width - ctx.measureText(text).width) / 2);
       const textY = height / 2;
@@ -140,8 +202,8 @@ function renderTrend(trend30) {
 function renderTodayAgenda(bookings) {
   const div = document.getElementById('todayAgenda');
   const todayEvents = bookings.filter(function (b) {
-    const ci = b.checkIn.slice(0, 10);
-    const co = b.checkOut.slice(0, 10);
+    const ci = getLocalDateStr(b.checkIn);
+    const co = getLocalDateStr(b.checkOut);
     return (ci === todayStr || co === todayStr) && b.status !== 'cancelled';
   });
 
@@ -154,7 +216,7 @@ function renderTodayAgenda(bookings) {
     const color = OTA_COLORS[b.source] || OTA_COLORS.manual;
     const unitName = (b.unit && b.unit.name) || '-';
     const guest = b.guestName || 'Tamu ' + color.label;
-    const isCheckIn = b.checkIn.slice(0, 10) === todayStr;
+    const isCheckIn = getLocalDateStr(b.checkIn) === todayStr;
     const action = isCheckIn ? 'Check-in' : 'Check-out';
     const actionColor = isCheckIn ? 'text-green-400 bg-green-500/10' : 'text-red-400 bg-red-500/10';
 
@@ -217,17 +279,17 @@ window.openStatModal = function(type) {
 
   if (type === 'checkin') {
     title = 'Tamu Check-in Hari Ini';
-    filtered = globalBookings.filter(b => b.checkIn.slice(0,10) === todayStr && b.status !== 'cancelled');
+    filtered = globalBookings.filter(b => getLocalDateStr(b.checkIn) === todayStr && b.status !== 'cancelled');
   } else if (type === 'checkout') {
     title = 'Tamu Check-out Hari Ini';
-    filtered = globalBookings.filter(b => b.checkOut.slice(0,10) === todayStr && b.status !== 'cancelled');
+    filtered = globalBookings.filter(b => getLocalDateStr(b.checkOut) === todayStr && b.status !== 'cancelled');
   } else if (type === 'inhouse') {
     title = 'Tamu Stay (In-House)';
-    filtered = globalBookings.filter(b => b.checkIn.slice(0,10) < todayStr && b.checkOut.slice(0,10) > todayStr && b.status !== 'cancelled');
+    filtered = globalBookings.filter(b => getLocalDateStr(b.checkIn) < todayStr && getLocalDateStr(b.checkOut) > todayStr && b.status !== 'cancelled');
   } else if (type === 'total') {
     title = 'Total Booking Bulan Ini';
     const currentMonth = todayStr.slice(0, 7);
-    filtered = globalBookings.filter(b => b.checkIn.slice(0,7) === currentMonth && b.status !== 'cancelled');
+    filtered = globalBookings.filter(b => getLocalDateStr(b.checkIn).slice(0,7) === currentMonth && b.status !== 'cancelled');
   }
 
   titleEl.textContent = title;
@@ -240,8 +302,8 @@ window.openStatModal = function(type) {
       const unitName = (b.unit && b.unit.name) || '-';
       const guest = b.guestName || 'Tamu ' + color.label;
       
-      const ci = b.checkIn.slice(0, 10);
-      const co = b.checkOut.slice(0, 10);
+      const ci = getLocalDateStr(b.checkIn);
+      const co = getLocalDateStr(b.checkOut);
       
       const nights = Math.round((new Date(co) - new Date(ci)) / (1000 * 60 * 60 * 24));
 
