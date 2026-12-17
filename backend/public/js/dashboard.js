@@ -1,6 +1,6 @@
-﻿if (!requireAuth()) throw new Error('Not logged in');
+﻿
+if (!requireAuth()) throw new Error('Not logged in');
 
-// FUNGSI: Mengubah tanggal UTC ke format lokal YYYY-MM-DD (WIB)
 function getLocalDateStr(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr);
@@ -11,7 +11,7 @@ function getLocalDateStr(dateStr) {
 }
 
 const now = new Date();
-const todayStr = getLocalDateStr(now); // Pakai WIB
+const todayStr = getLocalDateStr(now);
 
 document.getElementById('todayDate').textContent = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 const dateBadge = document.getElementById('todayDateBadge');
@@ -28,6 +28,11 @@ const OTA_COLORS = {
 let chartOta = null, chartTrend = null;
 let globalBookings = [];
 let nextMonthData = [];
+let currentFilteredNextMonth = [];
+
+let agendaCurrentPage = 1;
+let nextMonthCurrentPage = 1;
+const CARD_PER_PAGE = 4;
 
 Chart.defaults.font.family = "'Plus Jakarta Sans', sans-serif";
 Chart.defaults.color = '#64748B';
@@ -49,22 +54,21 @@ async function loadDashboard() {
 
     const bookingsRes = await apiFetch('/api/bookings');
     globalBookings = bookingsRes.data || [];
-    
+
     renderTodayAgenda(globalBookings);
 
-    // --- LOGIKA HITUNG KAMAR TERSEDIA HARI INI ---
     try {
       const unitsRes = await apiFetch('/api/units');
       const allUnits = unitsRes.data || [];
-      
+
       let allBlocks = [];
       try {
-        const blocksRes = await apiFetch('/api/bookings/block');
+        const blocksRes = await apiFetch('/api/blocks');
         allBlocks = blocksRes.data || [];
       } catch (e) { }
 
       const occupiedUnits = new Set();
-      
+
       globalBookings.forEach(b => {
         if (b.status === 'cancelled') return;
         const ci = getLocalDateStr(b.checkIn);
@@ -84,14 +88,12 @@ async function loadDashboard() {
 
       const availableCount = allUnits.length - occupiedUnits.size;
       document.getElementById('statAvailability').textContent = availableCount >= 0 ? availableCount : 0;
-      
+
     } catch (e) {
       console.error("Gagal hitung availability:", e);
       document.getElementById('statAvailability').textContent = '-';
     }
-    // --- SELESAI LOGIKA KAMAR TERSEDIA ---
 
-    // --- LOGIKA HITUNG UPCOMING GUEST (DISAMAKAN DENGAN HALAMAN UPCOMING) ---
     const tomorrow = new Date(now);
     tomorrow.setDate(tomorrow.getDate() + 1);
     const tomorrowStr = getLocalDateStr(tomorrow);
@@ -100,11 +102,9 @@ async function loadDashboard() {
       const bStart = getLocalDateStr(b.checkIn);
       return bStart >= tomorrowStr && b.status !== 'cancelled';
     }).length;
-    
-    document.getElementById('statUpcoming').textContent = upcomingCount;
-    // -------------------------------------------------------------------------
 
-    // LOGIKA UNTUK DAFTAR "KEDATANGAN BULAN DEPAN" DI BAWAH (TETAP SAMA)
+    document.getElementById('statUpcoming').textContent = upcomingCount;
+
     const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const nextMonthEnd = new Date(now.getFullYear(), now.getMonth() + 2, 0);
     const nextMonthStartStr = getLocalDateStr(nextMonthStart);
@@ -118,9 +118,10 @@ async function loadDashboard() {
       const isStaying = ci <= nextMonthStartStr && co >= nextMonthEndStr;
       return (isCheckinNextMonth || isCheckoutNextMonth || isStaying) && b.status !== 'cancelled';
     });
-    
+
     nextMonthBookings.sort(function(a, b) { return new Date(a.checkIn) - new Date(b.checkIn); });
     nextMonthData = nextMonthBookings;
+    currentFilteredNextMonth = nextMonthData;
     renderRecent(nextMonthData);
 
   } catch (err) {
@@ -129,78 +130,239 @@ async function loadDashboard() {
 }
 
 function renderDonut(bySource) {
-  const labels = [], data = [], colors = [];
-  let realTotal = 0; 
+  bySource = bySource || {};
 
-  Object.keys(OTA_COLORS).forEach(function (key) {
-    if (bySource[key]) { 
-      labels.push(OTA_COLORS[key].label); 
-      data.push(bySource[key]); 
-      colors.push(OTA_COLORS[key].bg); 
-      realTotal += bySource[key]; 
-    }
-  });
-  
-  if (data.length === 0) { 
-    labels.push('Belum ada'); 
-    data.push(1); 
-    colors.push('#374151'); 
+  const MAIN_OTAS = ['airbnb', 'agoda', 'trip', 'booking'];
+  const listKeys = MAIN_OTAS.slice();
+  if (bySource.manual && Number(bySource.manual) > 0) {
+    listKeys.push('manual');
   }
-  
+
+  const labels = [], data = [], colors = [];
+  let realTotal = 0;
+
+  listKeys.forEach(function (key) {
+    const cfg = OTA_COLORS[key];
+    if (!cfg) return;
+    const val = Number(bySource[key] || 0);
+    labels.push(cfg.label);
+    data.push(val);
+    colors.push(cfg.bg);
+    realTotal += val;
+  });
+
+  let topLabel = '-';
+  let topCount = 0;
+  if (realTotal > 0) {
+    data.forEach(function (val, idx) {
+      if (val > topCount) {
+        topCount = val;
+        topLabel = labels[idx];
+      }
+    });
+  }
+
   const ctx = document.getElementById('otaChart').getContext('2d');
   if (chartOta) chartOta.destroy();
-  
+
   const centerText = {
     id: 'centerText',
     beforeDraw: function(chart) {
       const width = chart.width, height = chart.height, ctx = chart.ctx;
       ctx.restore();
-      const fontSize = (height / 114).toFixed(2);
-      ctx.font = "bold " + fontSize + "em 'Plus Jakarta Sans', sans-serif";
+
+      const minDim = Math.min(width, height);
+
+      if (realTotal === 0) {
+        const fontSize = Math.round(minDim * 0.09);
+        ctx.font = "bold " + fontSize + "px 'Plus Jakarta Sans', sans-serif";
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#94A3B8";
+        ctx.fillText("-", width / 2, height / 2);
+        ctx.save();
+        return;
+      }
+
+      const centerLabel = topLabel;
+      let fontSize = Math.round(minDim * 0.095);
+      const holeWidth = minDim * 0.70;
+
+      ctx.font = "bold " + fontSize + "px 'Plus Jakarta Sans', sans-serif";
+      while (ctx.measureText(centerLabel).width > holeWidth && fontSize > 10) {
+        fontSize--;
+        ctx.font = "bold " + fontSize + "px 'Plus Jakarta Sans', sans-serif";
+      }
+
+      const subFont = Math.max(9, Math.round(fontSize * 0.58));
+      const gap = Math.round(fontSize * 0.25);
+
+      const mainY = height / 2;
+
+      ctx.font = "bold " + fontSize + "px 'Plus Jakarta Sans', sans-serif";
       ctx.textBaseline = "middle";
-      ctx.fillStyle = "#F8FAFC"; 
-      
-      const text = realTotal.toString(); 
-      const textX = Math.round((width - ctx.measureText(text).width) / 2);
-      const textY = height / 2;
-      
-      ctx.fillText(text, textX, textY);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#F8FAFC";
+      ctx.shadowColor = "rgba(15, 23, 42, 0.9)";
+      ctx.shadowBlur = 6;
+      ctx.fillText(centerLabel, width / 2, mainY);
+      ctx.shadowBlur = 0;
+
       ctx.save();
     }
   };
 
+  const chartLabels = realTotal > 0 ? labels : ['Belum ada'];
+  const chartData   = realTotal > 0 ? data   : [1];
+  const chartColors = realTotal > 0 ? colors : ['#334155'];
+
   chartOta = new Chart(ctx, {
     type: 'doughnut',
-    data: { labels: labels, datasets: [{ data: data, backgroundColor: colors, borderWidth: 0, hoverOffset: 5 }] },
-    options: { cutout: '78%', maintainAspectRatio: false, plugins: { legend: { display: false } } },
+    data: {
+      labels: chartLabels,
+      datasets: [{ data: chartData, backgroundColor: chartColors, borderWidth: 0, hoverOffset: 5 }]
+    },
+    options: {
+      cutout: '85%',
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } }
+    },
     plugins: [centerText]
   });
-  
+
   document.getElementById('otaLegend').innerHTML = labels.map(function (l, i) {
-    const displayValue = l === 'Belum ada' ? 0 : data[i];
-    return '<div class="flex items-center justify-between"><div class="flex items-center gap-3"><div class="w-3 h-3 rounded-full" style="background:' + colors[i] + '"></div><span class="text-sm font-semibold text-gray-400">' + l + '</span></div><span class="text-sm font-bold text-white">' + displayValue + '</span></div>';
+    const displayValue = data[i];
+    const pct = realTotal > 0 ? Math.round((displayValue / realTotal) * 100) : 0;
+
+    return '<div class="flex items-center justify-between">' +
+      '<div class="flex items-center gap-3">' +
+        '<div class="w-3 h-3 rounded-full" style="background:' + colors[i] + '"></div>' +
+        '<span class="text-sm font-semibold text-gray-400">' + l + '</span>' +
+      '</div>' +
+      '<div class="flex items-center justify-end gap-1.5 w-[96px] shrink-0">' +
+        '<span class="w-6 text-right tabular-nums text-sm font-bold text-white">' + displayValue + '</span>' +
+        '<span class="w-12 text-right tabular-nums text-xs font-semibold text-slate-500">' + pct + '%</span>' +
+      '</div>' +
+    '</div>';
   }).join('');
 }
 
 function renderTrend(trend30) {
   const labels = trend30.map(function (t) { return t.date.slice(8); });
   const data = trend30.map(function (t) { return t.count; });
+
+  const maxValue = Math.max(0, ...data);
+
   const ctx = document.getElementById('trendChart').getContext('2d');
-  
+
   let gradient = ctx.createLinearGradient(0, 0, 0, 400);
   gradient.addColorStop(0, 'rgba(99, 102, 241, 0.3)');
   gradient.addColorStop(1, 'rgba(99, 102, 241, 0)');
 
   if (chartTrend) chartTrend.destroy();
+
   chartTrend = new Chart(ctx, {
     type: 'line',
-    data: { labels: labels, datasets: [{ label: 'Kamar Terisi', data: data, borderColor: '#6366F1', backgroundColor: gradient, fill: true, tension: 0.4, stepped: false, pointRadius: 0, borderWidth: 2 }] },
-    options: { maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } }, x: { grid: { display: false } } } }
+    data: {
+      labels: labels,
+      datasets: [{
+        label: 'Kamar Terisi',
+        data: data,
+        borderColor: '#6366F1',
+        backgroundColor: gradient,
+        fill: true,
+        tension: 0.4,
+        stepped: false,
+        pointRadius: 0,
+        borderWidth: 2
+      }]
+    },
+    options: {
+      maintainAspectRatio: false,
+
+      interaction: {
+        mode: 'nearest',
+        intersect: false
+      },
+
+      plugins: {
+        legend: {
+          display: false
+        },
+        tooltip: {
+          enabled: true,
+          backgroundColor: '#0F172A',
+          titleColor: '#94A3B8',
+          bodyColor: '#F8FAFC',
+          borderColor: '#334155',
+          borderWidth: 1,
+          padding: 12,
+          displayColors: false,
+          titleFont: {
+            size: 11,
+            weight: '600'
+          },
+          bodyFont: {
+            size: 12,
+            weight: '700'
+          },
+          callbacks: {
+            title: function(items) {
+              return 'Tanggal ' + items[0].label;
+            },
+            label: function(context) {
+              return 'Kamar Terisi: ' + context.parsed.y;
+            }
+          }
+        }
+      },
+
+      scales: {
+        y: {
+          beginAtZero: true,
+          min: 0,
+          max: Math.max(3, maxValue + 0.5),
+          ticks: {
+            stepSize: 1,
+            callback: function(value) {
+              return Number.isInteger(value) ? value : '';
+            }
+          }
+        },
+
+        x: {
+          grid: { display: false }
+        }
+      }
+    }
   });
 }
 
+
+function buildCardPager(currentPage, totalPages, pageFnName) {
+  return '<div class="flex justify-end items-center gap-2">' +
+    '<button type="button" aria-label="Halaman sebelumnya" onclick="' + pageFnName + '(' + (currentPage - 1) + ')" ' +
+      (currentPage === 1 ? 'disabled' : '') +
+      ' class="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed">' +
+      '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>' +
+    '</button>' +
+    '<button type="button" aria-label="Halaman berikutnya" onclick="' + pageFnName + '(' + (currentPage + 1) + ')" ' +
+      (currentPage === totalPages ? 'disabled' : '') +
+      ' class="w-7 h-7 flex items-center justify-center text-slate-400 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed">' +
+      '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>' +
+    '</button>' +
+  '</div>';
+}
+
+
 function renderTodayAgenda(bookings) {
   const div = document.getElementById('todayAgenda');
+  const footer = document.getElementById('todayAgendaFooter');
+  const pageInfoEl = document.getElementById('agendaPageInfo');
+
+  if (footer) footer.innerHTML = '';
+  if (pageInfoEl) pageInfoEl.textContent = '';
+
   const todayEvents = bookings.filter(function (b) {
     const ci = getLocalDateStr(b.checkIn);
     const co = getLocalDateStr(b.checkOut);
@@ -208,11 +370,30 @@ function renderTodayAgenda(bookings) {
   });
 
   if (todayEvents.length === 0) {
-    div.innerHTML = '<div class="text-center py-6 text-gray-500 font-semibold text-sm">Tidak ada jadwal hari ini</div>';
+    div.innerHTML = '<div class="flex-1 flex flex-col items-center justify-center py-8 text-center">' +
+      '<div class="w-12 h-12 rounded-2xl bg-white/5 flex items-center justify-center mb-3 text-slate-500">' +
+        '<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>' +
+      '</div>' +
+      '<div class="text-gray-500 font-semibold text-sm">Tidak ada jadwal hari ini</div>' +
+    '</div>';
     return;
   }
 
-  div.innerHTML = todayEvents.map(function (b) {
+  const sorted = todayEvents.slice().sort(function(a, b) {
+    const aIn = getLocalDateStr(a.checkIn) === todayStr ? 0 : 1;
+    const bIn = getLocalDateStr(b.checkIn) === todayStr ? 0 : 1;
+    if (aIn !== bIn) return aIn - bIn;
+    return (a.unit && a.unit.name || '').localeCompare(b.unit && b.unit.name || '');
+  });
+
+  const totalPages = Math.ceil(sorted.length / CARD_PER_PAGE);
+  if (agendaCurrentPage > totalPages) agendaCurrentPage = totalPages;
+  if (agendaCurrentPage < 1) agendaCurrentPage = 1;
+
+  const start = (agendaCurrentPage - 1) * CARD_PER_PAGE;
+  const sliced = sorted.slice(start, start + CARD_PER_PAGE);
+
+  div.innerHTML = sliced.map(function (b) {
     const color = OTA_COLORS[b.source] || OTA_COLORS.manual;
     const unitName = (b.unit && b.unit.name) || '-';
     const guest = b.guestName || 'Tamu ' + color.label;
@@ -220,140 +401,105 @@ function renderTodayAgenda(bookings) {
     const action = isCheckIn ? 'Check-in' : 'Check-out';
     const actionColor = isCheckIn ? 'text-green-400 bg-green-500/10' : 'text-red-400 bg-red-500/10';
 
-    return '<div class="flex items-center gap-4 p-3 rounded-2xl border border-white/5 bg-[#0F172A] mb-2">' +
-      '<div class="w-10 h-10 rounded-xl flex items-center justify-center ' + actionColor + ' font-bold text-xs">' + action + '</div>' +
-      '<div class="flex-1">' +
-        '<div class="flex justify-between items-center mb-1">' +
-          '<span class="text-sm font-bold text-white">Unit ' + unitName + '</span>' +
-          '<span class="text-[10px] font-extrabold uppercase tracking-wider" style="color:' + color.bg + '">' + color.label + '</span>' +
+    return '<div class="flex items-center gap-3 px-3 rounded-xl border border-white/5 bg-[#0F172A]" style="height:60px; flex-shrink:0;">' +
+      '<div class="w-12 h-8 rounded-lg flex items-center justify-center ' + actionColor + ' font-bold text-[10px] shrink-0">' + action + '</div>' +
+      '<div class="flex-1 min-w-0">' +
+        '<div class="flex justify-between items-center gap-2">' +
+          '<span class="text-xs sm:text-sm font-bold text-white truncate">Unit ' + unitName + '</span>' +
+          '<span class="text-[10px] font-extrabold uppercase tracking-wider shrink-0" style="color:' + color.bg + '">' + color.label + '</span>' +
         '</div>' +
-        '<div class="text-xs font-semibold text-gray-400">' + guest + '</div>' +
+        '<div class="text-[11px] font-semibold text-gray-400 truncate">' + guest + '</div>' +
       '</div>' +
     '</div>';
   }).join('');
+
+  if (pageInfoEl && totalPages > 1) {
+    pageInfoEl.textContent = '(Hal. ' + agendaCurrentPage + '/' + totalPages + ')';
+  }
+
+  if (totalPages > 1 && footer) {
+    footer.innerHTML = buildCardPager(agendaCurrentPage, totalPages, 'agendaPage');
+  }
 }
+
+window.agendaPage = function(p) {
+  agendaCurrentPage = p;
+  renderTodayAgenda(globalBookings);
+};
 
 function renderRecent(bookings) {
   const div = document.getElementById('recentBookings');
-  if (bookings.length === 0) { div.innerHTML = '<p class="text-gray-500 text-sm text-center py-4 font-semibold">Belum ada kedatangan</p>'; return; }
-  
-  div.innerHTML = bookings.map(function (b) {
+  const footer = document.getElementById('recentFooter');
+  const keyword = document.getElementById('searchNextMonth') ? document.getElementById('searchNextMonth').value.trim() : '';
+
+  if (footer) footer.innerHTML = '';
+
+  if (!bookings || bookings.length === 0) {
+    div.innerHTML = '<div class="flex-1 flex flex-col items-center justify-center py-8 text-center">' +
+      '<div class="w-12 h-12 rounded-2xl bg-white/5 flex items-center justify-center mb-3 text-slate-500">' +
+        '<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>' +
+      '</div>' +
+      '<div class="text-gray-500 font-semibold text-sm">' +
+        (keyword ? 'Tidak ada OTA yang cocok dengan "' + keyword + '"' : 'Belum ada kedatangan') +
+      '</div>' +
+    '</div>';
+    return;
+  }
+
+  const totalPages = Math.ceil(bookings.length / CARD_PER_PAGE);
+  if (nextMonthCurrentPage > totalPages) nextMonthCurrentPage = totalPages;
+  if (nextMonthCurrentPage < 1) nextMonthCurrentPage = 1;
+
+  const start = (nextMonthCurrentPage - 1) * CARD_PER_PAGE;
+  const sliced = bookings.slice(start, start + CARD_PER_PAGE);
+
+  div.innerHTML = sliced.map(function (b) {
     const color = OTA_COLORS[b.source] || OTA_COLORS.manual;
     const ci = new Date(b.checkIn).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
     const co = new Date(b.checkOut).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
     const unitName = (b.unit && b.unit.name) || '-';
-    const guestStr = b.guestName ? b.guestName : 'Tamu OTA';
+    const guestStr = b.guestName ? b.guestName : 'Tamu ' + color.label;
 
-    return '<div class="flex items-center gap-4 p-3 rounded-2xl border border-white/5 bg-[#0F172A] mb-2">' +
-      '<div class="w-1.5 h-10 rounded-full" style="background:' + color.bg + '"></div>' +
-      '<div class="flex-1">' +
-        '<div class="flex justify-between items-center mb-1">' +
-          '<span class="text-sm font-bold text-white">Unit ' + unitName + '</span>' +
-          '<span class="text-[10px] font-extrabold uppercase px-2 py-1 rounded bg-white/5 text-gray-300">' + b.status + '</span>' +
+    return '<div class="flex items-center gap-3 px-3 rounded-xl border border-white/5 bg-[#0F172A]" style="height:60px; flex-shrink:0;">' +
+      '<div class="w-1.5 h-8 rounded-full shrink-0" style="background:' + color.bg + '"></div>' +
+      '<div class="flex-1 min-w-0">' +
+        '<div class="flex justify-between items-center gap-2">' +
+          '<span class="text-xs sm:text-sm font-bold text-white truncate">Unit ' + unitName + '</span>' +
+          '<span class="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-white/5 text-gray-300 shrink-0">' + b.status + '</span>' +
         '</div>' +
-        '<div class="text-xs font-semibold text-gray-400">' + guestStr + ' &bull; ' + ci + ' &rarr; ' + co + '</div>' +
+        '<div class="text-[11px] font-semibold text-gray-400 truncate">' + guestStr + ' &bull; ' + ci + ' &rarr; ' + co + '</div>' +
       '</div>' +
     '</div>';
   }).join('');
+
+  // (Hal. X/Y) DIHAPUS — gak update pageInfoEl lagi
+
+  if (totalPages > 1 && footer) {
+    footer.innerHTML = buildCardPager(nextMonthCurrentPage, totalPages, 'nextMonthPage');
+  }
 }
 
-function formatDateFull(dateStr) {
-  if (!dateStr) return '-';
-  const dt = new Date(dateStr);
-  return dt.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-}
-
-window.closeStatModal = function() {
-  const modal = document.getElementById('modalStat');
-  modal.classList.add('hidden');
-  modal.classList.remove('flex');
+window.nextMonthPage = function(p) {
+  nextMonthCurrentPage = p;
+  renderRecent(currentFilteredNextMonth || nextMonthData);
 };
 
-window.openStatModal = function(type) {
-  const modal = document.getElementById('modalStat');
-  const titleEl = document.getElementById('statModalTitle');
-  const listEl = document.getElementById('statModalList');
+window.filterNextMonth = function() {
+  const keyword = document.getElementById('searchNextMonth').value.toLowerCase().trim();
 
-  let filtered = [];
-  let title = '';
-
-  if (type === 'checkin') {
-    title = 'Tamu Check-in Hari Ini';
-    filtered = globalBookings.filter(b => getLocalDateStr(b.checkIn) === todayStr && b.status !== 'cancelled');
-  } else if (type === 'checkout') {
-    title = 'Tamu Check-out Hari Ini';
-    filtered = globalBookings.filter(b => getLocalDateStr(b.checkOut) === todayStr && b.status !== 'cancelled');
-  } else if (type === 'inhouse') {
-    title = 'Tamu Stay (In-House)';
-    filtered = globalBookings.filter(b => getLocalDateStr(b.checkIn) < todayStr && getLocalDateStr(b.checkOut) > todayStr && b.status !== 'cancelled');
-  } else if (type === 'total') {
-    title = 'Total Booking Bulan Ini';
-    const currentMonth = todayStr.slice(0, 7);
-    filtered = globalBookings.filter(b => getLocalDateStr(b.checkIn).slice(0,7) === currentMonth && b.status !== 'cancelled');
-  }
-
-  titleEl.textContent = title;
-
-  if (filtered.length === 0) {
-    listEl.innerHTML = '<div class="text-center py-8 text-gray-500 font-semibold">Tidak ada data untuk kategori ini.</div>';
-  } else {
-    listEl.innerHTML = filtered.map(function(b) {
+  let filtered = nextMonthData;
+  if (keyword) {
+    filtered = nextMonthData.filter(function(b) {
       const color = OTA_COLORS[b.source] || OTA_COLORS.manual;
-      const unitName = (b.unit && b.unit.name) || '-';
-      const guest = b.guestName || 'Tamu ' + color.label;
-      
-      const ci = getLocalDateStr(b.checkIn);
-      const co = getLocalDateStr(b.checkOut);
-      
-      const nights = Math.round((new Date(co) - new Date(ci)) / (1000 * 60 * 60 * 24));
-
-      return '<div class="glass-card rounded-2xl p-4 mb-3 relative overflow-hidden">' +
-        '<div class="absolute left-0 top-0 bottom-0 w-1.5" style="background:' + color.bg + '"></div>' +
-        
-        '<div class="flex justify-between items-start mb-2 ml-2">' +
-          '<div class="flex items-center gap-2">' +
-            '<svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>' +
-            '<div class="font-extrabold text-white text-lg">Unit ' + unitName + '</div>' +
-          '</div>' +
-          '<div class="text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-md" style="background:' + color.bg + '20; color:' + color.bg + '">' + color.label + '</div>' +
-        '</div>' +
-
-        '<div class="text-sm font-semibold text-gray-300 ml-2 mb-3 flex items-center gap-2">' +
-          '<svg class="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>' +
-          guest +
-        '</div>' +
-
-        '<div class="flex items-center justify-between bg-[#0F172A] p-3 rounded-xl border border-white/5 ml-2">' +
-          '<div class="flex flex-col">' +
-            '<span class="text-[10px] font-bold text-gray-500 uppercase">Check-in</span>' +
-            '<span class="text-xs font-extrabold text-white">' + formatDateFull(ci) + '</span>' +
-          '</div>' +
-          '<div class="flex flex-col items-center px-2">' +
-            '<span class="text-[10px] font-bold text-gray-400 uppercase">' + nights + ' Malam</span>' +
-            '<svg class="w-4 h-4 text-gray-600 mt-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"></path></svg>' +
-          '</div>' +
-          '<div class="flex flex-col text-right">' +
-            '<span class="text-[10px] font-bold text-gray-500 uppercase">Check-out</span>' +
-            '<span class="text-xs font-extrabold text-white">' + formatDateFull(co) + '</span>' +
-          '</div>' +
-        '</div>' +
-      '</div>';
-    }).join('');
+      const otaLabel = (color.label || '').toLowerCase();
+      const otaRaw = (b.source || '').toLowerCase();
+      return otaLabel.includes(keyword) || otaRaw.includes(keyword);
+    });
   }
 
-  modal.classList.remove('hidden');
-  modal.classList.add('flex');
+  nextMonthCurrentPage = 1;
+  currentFilteredNextMonth = filtered;
+  renderRecent(filtered);
 };
 
 loadDashboard();
-
-window.filterNextMonth = function() {
-  const keyword = document.getElementById('searchNextMonth').value.toLowerCase();
-  const filtered = nextMonthData.filter(function(b) {
-    const guest = (b.guestName || '').toLowerCase();
-    const unit = (b.unit && b.unit.name || '').toLowerCase();
-    const source = (b.source || '').toLowerCase();
-    return guest.includes(keyword) || unit.includes(keyword) || source.includes(keyword);
-  });
-  renderRecent(filtered);
-};

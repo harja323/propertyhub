@@ -1,3 +1,4 @@
+
 if (!requireAuth()) throw new Error('Not logged in');
 
 let allUnits = [];
@@ -47,7 +48,7 @@ if (!document.getElementById('pagination-css-fix')) {
       bottom: 20px !important; 
       right: 40px !important;  
       display: flex !important;
-      gap: 6px !important; 
+      gap: 4px !important; 
       margin: 0 !important;
       padding: 0 !important;
       z-index: 9999 !important; 
@@ -105,7 +106,6 @@ async function loadData() {
     const units = await apiFetch('/api/units');
     
     // === SATPAM DATA LEAK: FILTER UNIT DISINI ===
-    // Hanya simpan unit yang propertinya ada di daftar allowedPropIds
     allUnits = (units.data || []).filter(function(u) {
       return allowedPropIds.includes(String(u.propertyId));
     });
@@ -116,7 +116,7 @@ async function loadData() {
 
     // 4. Ambil data blocked dates
     try {
-      const blocks = await apiFetch('/api/bookings/block');
+      const blocks = await apiFetch('/api/blocks');
       allBlocks = blocks.data || [];
     } catch(e) { allBlocks = []; }
 
@@ -147,7 +147,6 @@ function updateUnitOptions() {
   const unitSelect = document.getElementById('filterUnit');
   unitSelect.innerHTML = '<option value="">Semua Unit</option>';
   
-  // Karena allUnits udah difilter di atas, aman. 
   const filtered = propId ? allUnits.filter(u => String(u.propertyId) === propId) : allUnits;
   filtered.forEach(function (u) {
     const opt = document.createElement('option');
@@ -293,12 +292,14 @@ function renderPagination(totalPages) {
     listContainer.parentNode.insertBefore(paginationContainer, listContainer.nextSibling);
   }
 
-  const pages = Math.max(1, totalPages); 
+  const pages = Math.max(1, totalPages);
   let html = '';
 
+  // === PREV ===
   const prevDisabled = currentPage === 1;
-  html += `<button type="button" onclick="changePage(${currentPage - 1})" ${prevDisabled ? 'disabled' : ''} class="px-3 py-1.5 bg-[#1E293B] border border-[#334155] text-slate-300 font-semibold text-xs rounded-lg hover:bg-[#334155] transition disabled:opacity-50 disabled:cursor-not-allowed">Prev</button>`;
+  html += `<button type="button" onclick="changePage(${currentPage - 1})" ${prevDisabled ? 'disabled' : ''} class="px-2 py-1 text-xs text-slate-400 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed">Prev</button>`;
 
+  // === NOMOR HALAMAN ===
   const maxVisible = 3;
   let startPage = Math.max(1, currentPage - 1);
   let endPage = Math.min(pages, startPage + maxVisible - 1);
@@ -309,15 +310,17 @@ function renderPagination(totalPages) {
 
   for (let i = startPage; i <= endPage; i++) {
     const isActive = currentPage === i;
-    const btnClass = isActive 
-      ? 'bg-blue-600 text-white border-blue-600' 
-      : 'bg-[#1E293B] border border-[#334155] text-slate-300 hover:bg-[#334155]';
-      
-    html += `<button type="button" onclick="changePage(${i})" class="w-8 h-8 flex items-center justify-center rounded-lg font-semibold text-xs transition ${btnClass}">${i}</button>`;
+
+    const btnClass = isActive
+      ? 'text-blue-400 font-bold'
+      : 'text-slate-400 hover:text-white';
+
+    html += `<button type="button" onclick="changePage(${i})" class="w-6 h-6 flex items-center justify-center text-xs transition ${btnClass}">${i}</button>`;
   }
 
+  // === NEXT ===
   const nextDisabled = currentPage === pages;
-  html += `<button type="button" onclick="changePage(${currentPage + 1})" ${nextDisabled ? 'disabled' : ''} class="px-3 py-1.5 bg-[#1E293B] border border-[#334155] text-slate-300 font-semibold text-xs rounded-lg hover:bg-[#334155] transition disabled:opacity-50 disabled:cursor-not-allowed">Next</button>`;
+  html += `<button type="button" onclick="changePage(${currentPage + 1})" ${nextDisabled ? 'disabled' : ''} class="px-2 py-1 text-xs text-slate-400 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed">Next</button>`;
 
   paginationContainer.innerHTML = html;
 }
